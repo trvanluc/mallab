@@ -1,0 +1,130 @@
+{
+  "generated_utc": "2026-12-07T10:18:37.755753+00:00",
+  "validator_python": "3.13.0",
+  "validation_kind": "STATIC_ONLY_NO_DEMO_EXECUTION_OR_IMPORT",
+  "source_count": 7,
+  "source_syntax": [
+    {
+      "file": "src/c2/c2client.py",
+      "sha256": "2600ed1ef11a5a010049bdd6aafab3e281690c9024ceacb48c12f21c1c46d8f4",
+      "syntax": "PASS",
+      "warnings": []
+    },
+    {
+      "file": "src/c2/c2server.py",
+      "sha256": "f8e15e5fac5c6b3a9b90ba4c2c9576272c8e4979d78017fb8ebae8f5e6e2e01c",
+      "syntax": "PASS",
+      "warnings": []
+    },
+    {
+      "file": "src/c2/lab_protocol.py",
+      "sha256": "fa5437199f18976e6f1a5b8fd497fd4a7381ddca1b0a408f68dc08261db6c656",
+      "syntax": "PASS",
+      "warnings": []
+    },
+    {
+      "file": "src/downloader/downloader.py",
+      "sha256": "5058cba81c093075ef1016c250873ae20b0dc06c391187325624d0e4eb67416e",
+      "syntax": "PASS",
+      "warnings": []
+    },
+    {
+      "file": "src/dropper/dropper.py",
+      "sha256": "e817c7036a0c2ad515d373e3266b1b2ad2d6a13abe98c63f05c1deb49af802f8",
+      "syntax": "PASS",
+      "warnings": []
+    },
+    {
+      "file": "src/keylogger/keylogger.py",
+      "sha256": "1f1863923c66d78482363c52032979cfab71639c098eb4c8f093b286f142a438",
+      "syntax": "PASS",
+      "warnings": []
+    },
+    {
+      "file": "src/powershell/powershell_demo.py",
+      "sha256": "bfcb2c74ef532c9d96845944d45a49894a8438c2f6d61aa0d16aa6a2a733a13d",
+      "syntax": "PASS",
+      "warnings": []
+    }
+  ],
+  "limited_static_checks": [
+    {
+      "check": "client_literal_host_is_loopback",
+      "pass": true
+    },
+    {
+      "check": "server_literal_host_is_loopback",
+      "pass": true
+    },
+    {
+      "check": "server_fixed_demo_sequence",
+      "pass": true
+    },
+    {
+      "check": "server_literal_whitelist",
+      "pass": true
+    },
+    {
+      "check": "no_subprocess_import_in_src/c2/c2client.py",
+      "pass": true
+    },
+    {
+      "check": "no_subprocess_import_in_src/c2/c2server.py",
+      "pass": true
+    },
+    {
+      "check": "no_subprocess_import_in_src/c2/lab_protocol.py",
+      "pass": true
+    },
+    {
+      "check": "six_YARA_condition_texts_unchanged_NOT_a_YARA_compile",
+      "pass": true
+    }
+  ],
+  "original_archive": {
+    "file": "zip.zip",
+    "sha256": "ffad30c3d4241596f87af215a072610a8fdf954fbbb2bbfd28487898dce8e415",
+    "original_source_syntax": [
+      {
+        "file": "zip/downloader/downloader.py",
+        "syntax": "PASS"
+      },
+      {
+        "file": "zip/dropper/dropper.py",
+        "syntax": "PASS"
+      },
+      {
+        "file": "zip/keylogger/keylogger.py",
+        "syntax": "PASS"
+      },
+      {
+        "file": "zip/c2/c2client.py",
+        "syntax": "PASS"
+      },
+      {
+        "file": "zip/c2/c2server.py",
+        "syntax": "PASS"
+      },
+      {
+        "file": "zip/powershell/psexec.py",
+        "syntax": "PASS"
+      }
+    ]
+  },
+  "static_checks_passed": true,
+  "not_run": [
+    "demo sources or executables",
+    "network connections or servers",
+    "keyboard listener or consent/timer behavior",
+    "PowerShell execution",
+    "PyInstaller build",
+    "extraction/decompilation/bytecode execution",
+    "YARA compilation or scanning",
+    "VM integration or empirical evaluation"
+  ],
+  "limitations": [
+    "Syntax/constants checks do not prove runtime correctness or safety.",
+    "Validator Python version is not the VM Python version.",
+    "No source-to-binary correspondence is established."
+  ]
+}

@@ -1,0 +1,3 @@
+LAB DEMO PAYLOAD - BENIGN TEXT ONLY
+This file is created for the loopback Downloader experiment.
+It contains no executable code, credentials or personal data.

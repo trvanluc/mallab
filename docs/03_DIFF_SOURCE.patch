@@ -1,0 +1,1117 @@
+--- original/zip/downloader/downloader.py
++++ revised_demo_v1/src/downloader/downloader.py
+@@ -1,99 +1,83 @@
+-"""
+-downloader.py
+-Mo phong hanh vi "Downloader": ket noi toi mot URL, tai noi dung ve
+-va ghi ra dia. Chi dung cho muc dich hoc tap/phan tich trong lab noi bo.
+-
+-Yeu cau truoc khi chay:
+-    pip install requests
+-    (tuy chon) chay mot HTTP server local de co noi dung de tai, vi du:
+-        cd ten_thu_muc_chua_payload
+-        python -m http.server 8000
++"""Downloader demo: tai file text vo hai tu HTTP loopback vao thu muc lab.
++Chi chay trong VM lab da co lap. Khong mo hay thuc thi file tai ve.
++Server: python -m http.server 8000 --bind 127.0.0.1 --directory C:\\malware-lab\\samples
+ """
+ 
+ import logging
+-import os
++from pathlib import Path
+ import sys
++from urllib.parse import urlsplit
++
+ import requests
+ 
+-# ----- Cau hinh -----
+-URL = "http://127.0.0.1:8000/payload.txt"   # doi thanh URL lab cua ban
+-OUTPUT_PATH = "downloaded_file.txt"
+-TIMEOUT_SECONDS = 10
+-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
++LAB_ROOT = Path(r"C:\malware-lab")
++URL = "http://127.0.0.1:8000/payload.txt"
++OUTPUT_PATH = LAB_ROOT / "outputs" / "downloader" / "downloaded_file.txt"
++TIMEOUT_SECONDS = 10  # requests: timeout connect/read, KHONG phai tong thoi gian.
++MAX_DOWNLOAD_BYTES = 1024 * 1024  # 1 MiB, du cho payload text gia.
+ 
+-logging.basicConfig(
+-    level=logging.INFO,
+-    format="[%(asctime)s] %(levelname)s: %(message)s",
+-    datefmt="%H:%M:%S",
+-)
++logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
+ logger = logging.getLogger("downloader")
+ 
+ 
+-def download(url: str, output_path: str, timeout: int = TIMEOUT_SECONDS) -> bool:
+-    """
+-    Tai noi dung tu `url` va ghi vao `output_path`.
+-    Tra ve True neu thanh cong, False neu that bai.
+-    Khong bao giop raise exception ra ngoai ham nay.
+-    """
+-    headers = {"User-Agent": USER_AGENT}
++def lab_output_path(output_path: str | Path) -> Path:
++    """Chi chap nhan duong dan nam trong LAB_ROOT; day khong phai sandbox OS."""
++    root = LAB_ROOT.resolve()
++    output = Path(output_path).resolve()
++    if not output.is_relative_to(root) or output == root:
++        raise ValueError("Dau ra phai nam trong C:\\malware-lab\\")
++    output.parent.mkdir(parents=True, exist_ok=True)
++    return output
+ 
++
++def download(url: str, output_path: str | Path, timeout: int = TIMEOUT_SECONDS) -> bool:
++    temporary = None
+     try:
+-        logger.info("Dang ket noi toi %s", url)
+-        response = requests.get(url, headers=headers, timeout=timeout)
+-        response.raise_for_status()  # ném loi neu status code la 4xx/5xx
++        parts = urlsplit(url)
++        if (parts.scheme != "http" or parts.hostname != "127.0.0.1"
++                or parts.username is not None or parts.password is not None):
++            raise ValueError("Demo chi cho phep HTTP toi 127.0.0.1, khong user/password")
++        # Truy cap .port de phat hien port URL khong hop le truoc khi request.
++        _ = parts.port
++        output = lab_output_path(output_path)
++        temporary = output.with_suffix(output.suffix + ".part")
+ 
+-    except requests.exceptions.Timeout:
+-        logger.error("Het thoi gian cho phan hoi tu server (timeout=%ss)", timeout)
++        with requests.Session() as session:
++            # Khong dung proxy/.netrc tu moi truong: request phai di truc tiep loopback.
++            session.trust_env = False
++            logger.info("Dang tai tu %s", url)
++            with session.get(url, timeout=timeout, allow_redirects=False, stream=True) as response:
++                if 300 <= response.status_code < 400:
++                    raise ValueError("Tu choi HTTP redirect trong demo loopback")
++                response.raise_for_status()
++                total = 0
++                with temporary.open("wb") as handle:
++                    for chunk in response.iter_content(chunk_size=8192):
++                        if not chunk:
++                            continue
++                        total += len(chunk)
++                        if total > MAX_DOWNLOAD_BYTES:
++                            raise ValueError("File vuot gioi han 1 MiB")
++                        handle.write(chunk)
++        # Chi thay file ket qua sau khi tai xong; file .part khong tinh la thanh cong.
++        temporary.replace(output)
++        logger.info("Da luu %s (%d bytes)", output, total)
++        return True
++    except (requests.RequestException, OSError, ValueError) as error:
++        logger.error("Tai that bai: %s", error)
+         return False
+-
+-    except requests.exceptions.ConnectionError:
+-        logger.error("Khong the ket noi toi %s (server co the chua chay)", url)
+-        return False
+-
+-    except requests.exceptions.HTTPError as e:
+-        logger.error("Server tra ve loi HTTP: %s", e)
+-        return False
+-
+-    except requests.exceptions.RequestException as e:
+-        # bat tat ca cac loi con lai cua thu vien requests
+-        logger.error("Loi khong xac dinh khi request: %s", e)
+-        return False
+-
+-    # Kiem tra noi dung tra ve co rong khong
+-    content = response.content
+-    if not content:
+-        logger.warning("Noi dung tai ve rong, van se ghi file rong ra dia")
+-
+-    # Ghi file, dung try/except rieng cho thao tac I/O
+-    try:
+-        # dam bao thu muc cha ton tai (neu output_path co thu muc con)
+-        parent_dir = os.path.dirname(output_path)
+-        if parent_dir and not os.path.exists(parent_dir):
+-            os.makedirs(parent_dir, exist_ok=True)
+-
+-        with open(output_path, "wb") as f:
+-            f.write(content)
+-
+-    except PermissionError:
+-        logger.error("Khong co quyen ghi file tai %s", output_path)
+-        return False
+-
+-    except OSError as e:
+-        logger.error("Loi he thong khi ghi file: %s", e)
+-        return False
+-
+-    logger.info("Da tai va luu thanh cong: %s (%d bytes)", output_path, len(content))
+-    return True
++    finally:
++        if temporary is not None:
++            try:
++                temporary.unlink(missing_ok=True)
++            except OSError as error:
++                logger.warning("Khong don duoc file .part: %s", error)
+ 
+ 
+ def main() -> int:
+-    success = download(URL, OUTPUT_PATH)
+-    if success:
+-        print(f"[+] Hoan tat. File da duoc luu tai: {OUTPUT_PATH}")
+-        return 0
+-    else:
+-        print("[-] Tai that bai. Xem log ben tren de biet chi tiet.")
+-        return 1
++    print("[DEMO] Downloader - chi loopback, khong thuc thi noi dung.")
++    print(f"Dau ra: {OUTPUT_PATH}")
++    return 0 if download(URL, OUTPUT_PATH) else 1
+ 
+ 
+ if __name__ == "__main__":
+--- original/zip/dropper/dropper.py
++++ revised_demo_v1/src/dropper/dropper.py
+@@ -1,136 +1,81 @@
+-"""
+-dropper.py
+-Mo phong hanh vi "Dropper": payload da duoc nhung san ben trong chinh
+-chuong trinh (khong tai tu mang), chuong trinh tu giai ma, ghi payload
+-ra dia roi tu thuc thi no. Chi dung cho muc dich hoc tap/phan tich
+-trong lab noi bo. Payload o day la mot file .txt vo hai, KHONG phai
+-ma thuc thi nguy hiem.
+-
+-Yeu cau truoc khi chay:
+-    (khong can thu vien ngoai, chi dung thu vien chuan cua Python)
++"""Dropper demo: payload text NHUNG SAN -> Base64 decode -> ghi -> mo .txt.
++Chi chay trong VM Windows lab. Khong tai mang, khong thuc thi ma payload.
++Base64 la bieu dien du lieu, khong phai ma hoa bao mat.
+ """
+ 
+ import base64
++import binascii
+ import logging
+ import os
+-import subprocess
++from pathlib import Path
+ import sys
+ 
+-# ----- Cau hinh -----
+-# Payload vo hai duoc nhung san duoi dang base64 (noi dung that: 1 file text)
++LAB_ROOT = Path(r"C:\malware-lab")
+ EMBEDDED_PAYLOAD_B64 = (
+     "RGF5IGxhIG5vaSBkdW5nIG1vIHBob25nIGN1YSBwYXlsb2FkLgpOb2kgZHVuZyBuYXkgaG9hbiB0"
+     "b2FuIHZvIGhhaSB2YSBjaGkgZHVuZyBjaG8gbXVjIGRpY2ggaG9jIHRhcC4K"
+ )
+-DROPPED_FILE_NAME = "dropped_payload.txt"
+-EXECUTE_AFTER_DROP = True  # True = tu thuc thi payload sau khi ghi ra dia
++DROPPED_FILE_NAME = LAB_ROOT / "outputs" / "dropper" / "dropped_payload.txt"
++OPEN_AFTER_DROP = True  # Mo van ban bang ung dung mac dinh, KHONG chay payload code.
+ 
+-logging.basicConfig(
+-    level=logging.INFO,
+-    format="[%(asctime)s] %(levelname)s: %(message)s",
+-    datefmt="%H:%M:%S",
+-)
++logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
+ logger = logging.getLogger("dropper")
+ 
+ 
++def lab_text_path(path: str | Path) -> Path:
++    root = LAB_ROOT.resolve()
++    output = Path(path).resolve()
++    if not output.is_relative_to(root) or output.suffix.lower() != ".txt":
++        raise ValueError("Demo chi ghi/mo file .txt trong C:\\malware-lab\\")
++    return output
++
++
+ def decode_payload(encoded: str) -> bytes:
+-    """
+-    Giai ma payload tu base64 ra bytes goc.
+-    Tra ve b"" (bytes rong) neu giai ma that bai, khong raise ra ngoai.
+-    """
+     try:
+         return base64.b64decode(encoded, validate=True)
+-    except (base64.binascii.Error, ValueError) as e:
+-        logger.error("Giai ma base64 that bai: %s", e)
++    except (binascii.Error, ValueError) as error:
++        logger.error("Base64 khong hop le: %s", error)
+         return b""
+ 
+ 
+-def drop(payload: bytes, output_path: str) -> bool:
+-    """
+-    Ghi payload (dang bytes) ra dia tai output_path.
+-    Tra ve True neu thanh cong, False neu that bai.
+-    """
++def drop(payload: bytes, output_path: str | Path) -> bool:
+     if not payload:
+-        logger.error("Payload rong, khong co gi de ghi ra dia")
++        logger.error("Payload rong, khong ghi file")
++        return False
++    try:
++        output = lab_text_path(output_path)
++        output.parent.mkdir(parents=True, exist_ok=True)
++        output.write_bytes(payload)
++        logger.info("Da ghi %s (%d bytes)", output, len(payload))
++        return True
++    except (OSError, ValueError) as error:
++        logger.error("Ghi file that bai: %s", error)
+         return False
+ 
++
++def open_dropped_file(path: str | Path) -> bool:
+     try:
+-        parent_dir = os.path.dirname(output_path)
+-        if parent_dir and not os.path.exists(parent_dir):
+-            os.makedirs(parent_dir, exist_ok=True)
+-
+-        with open(output_path, "wb") as f:
+-            f.write(payload)
+-
+-    except PermissionError:
+-        logger.error("Khong co quyen ghi file tai %s", output_path)
++        output = lab_text_path(path)
++        if not output.is_file():
++            raise FileNotFoundError(output)
++        if os.name != "nt":
++            raise OSError("Buoc mo file nay chi danh cho VM Windows")
++        os.startfile(str(output))
++        # startfile chi xac nhan yeu cau mo da duoc gui, khong xac nhan UI da hien.
++        logger.info("Da gui yeu cau mo file text: %s", output)
++        return True
++    except (OSError, ValueError) as error:
++        logger.error("Mo file that bai: %s", error)
+         return False
+-
+-    except OSError as e:
+-        logger.error("Loi he thong khi ghi file: %s", e)
+-        return False
+-
+-    logger.info("Da ghi payload ra dia: %s (%d bytes)", output_path, len(payload))
+-    return True
+-
+-
+-def execute_dropped_file(path: str) -> bool:
+-    """
+-    Mo file vua ghi ra bang chuong trinh mac dinh cua he dieu hanh.
+-    Day la file .txt vo hai nen chi mo bang Notepad/trinh xem van ban,
+-    khong phai thuc thi ma doc hai.
+-    Tra ve True neu goi lenh thanh cong, False neu that bai.
+-    """
+-    if not os.path.exists(path):
+-        logger.error("Khong tim thay file de thuc thi: %s", path)
+-        return False
+-
+-    try:
+-        if sys.platform.startswith("win"):
+-            os.startfile(path)  # type: ignore[attr-defined]
+-        else:
+-            opener = "open" if sys.platform == "darwin" else "xdg-open"
+-            subprocess.run([opener, path], check=True, timeout=10)
+-
+-    except FileNotFoundError:
+-        logger.error("Khong tim thay chuong trinh de mo file (opener khong ton tai)")
+-        return False
+-
+-    except subprocess.TimeoutExpired:
+-        logger.error("Qua thoi gian cho khi mo file")
+-        return False
+-
+-    except subprocess.CalledProcessError as e:
+-        logger.error("Lenh mo file tra ve loi: %s", e)
+-        return False
+-
+-    except OSError as e:
+-        logger.error("Loi he thong khi mo file: %s", e)
+-        return False
+-
+-    logger.info("Da goi lenh thuc thi/mo file: %s", path)
+-    return True
+ 
+ 
+ def main() -> int:
++    print("[DEMO] Dropper - payload nhung vo hai, chi ghi/mo van ban.")
+     payload = decode_payload(EMBEDDED_PAYLOAD_B64)
+-    if not payload:
+-        print("[-] Giai ma payload that bai. Xem log ben tren.")
++    if not drop(payload, DROPPED_FILE_NAME):
+         return 1
+-
+-    if not drop(payload, DROPPED_FILE_NAME):
+-        print("[-] Ghi payload ra dia that bai. Xem log ben tren.")
++    if OPEN_AFTER_DROP and not open_dropped_file(DROPPED_FILE_NAME):
+         return 1
+-
+-    print(f"[+] Da ghi payload ra dia: {DROPPED_FILE_NAME}")
+-
+-    if EXECUTE_AFTER_DROP:
+-        if execute_dropped_file(DROPPED_FILE_NAME):
+-            print("[+] Da thuc thi/mo payload.")
+-        else:
+-            print("[-] Thuc thi payload that bai. Xem log ben tren.")
+-            return 1
+-
+     return 0
+ 
+ 
+--- original/zip/keylogger/keylogger.py
++++ revised_demo_v1/src/keylogger/keylogger.py
+@@ -1,70 +1,83 @@
+-"""
+-keylogger_demo.py  —  ĐỒ ÁN PHÂN TÍCH MÃ ĐỘC (mục đích HỌC TẬP)
+-Mô phỏng chức năng Keylogger ở dạng AN TOÀN, MINH BẠCH.
+-
+-Khác biệt so với mã độc thật:
+-  - Có banner xin phép (phải gõ YES mới chạy).
+-  - Hiện console rõ ràng, in cảnh báo đang ghi.
+-  - TỰ DỪNG sau GIỚI HẠN THỜI GIAN (mặc định 60 giây).
+-  - Chỉ ghi ra 1 file log cục bộ (keylog_demo.txt), nhìn thấy được.
+-  - KHÔNG gửi mạng, KHÔNG C2, KHÔNG ẩn mình, KHÔNG tự khởi động.
+-Chỉ chạy trong máy ảo lab của nhóm, chỉ gõ dữ liệu GIẢ.
+-"""
+-
+-import sys
+-import time
+-import threading
+-import datetime
+-from pynput import keyboard
+-
+-DURATION_SECONDS = 60          # giới hạn thời gian ghi
+-LOG_FILE = "keylog_demo.txt"   # file log cục bộ duy nhất
+-
+-
+-def confirm_consent():
+-    print("=" * 62)
+-    print("   DEMO KEYLOGGER - DO AN PHAN TICH MA DOC (HOC TAP)")
+-    print("=" * 62)
+-    print(f"Chuong trinh se GHI phim bam trong {DURATION_SECONDS} giay,")
+-    print(f"ghi vao file cuc bo '{LOG_FILE}' va KHONG gui di dau.")
+-    print("Chi dung trong may ao lab, chi go du lieu GIA.")
+-    print("-" * 62)
+-    return input("Go YES de dong y va bat dau: ").strip() == "YES"
+-
+-
+-def on_press(key):
+-    try:
+-        text = key.char                 # phím ký tự thường
+-    except AttributeError:
+-        text = f"[{key.name}]"          # phím đặc biệt (space, enter...)
+-    with open(LOG_FILE, "a", encoding="utf-8") as f:
+-        f.write(text)
+-    sys.stdout.write(".")               # nhắc người dùng đang ghi
+-    sys.stdout.flush()
+-    if key == keyboard.Key.esc:
+-        return False                    # ESC -> dừng
+-
+-
+-def main():
+-    if not confirm_consent():
+-        print("Da huy. Khong ghi gi ca.")
+-        return
+-
+-    with open(LOG_FILE, "a", encoding="utf-8") as f:
+-        f.write(f"\n--- Phien DEMO bat dau {datetime.datetime.now()} ---\n")
+-
+-    listener = keyboard.Listener(on_press=on_press)
+-    # Watchdog: bảo đảm tự dừng kể cả khi không gõ gì
+-    watchdog = threading.Timer(DURATION_SECONDS, listener.stop)
+-
+-    print(f"\n[!] DANG GHI (DEMO) - nhan ESC hoac cho {DURATION_SECONDS}s de dung...\n")
+-    watchdog.start()
+-    listener.start()
+-    listener.join()
+-    watchdog.cancel()
+-
+-    print(f"\n\nDa dung. Log luu tai: {LOG_FILE}")
+-
+-
+-if __name__ == "__main__":
+-    main()+"""Keylogger demo minh bach, chi trong VM lab, chi go du lieu GIA.
++Can YES; console hien; ESC hoac 60 giay de dung; khong mang/persistence.
++CHU Y: pynput lang nghe ban phim TOAN HE THONG trong VM, khong chi console nay.
++"""
++
++import datetime
++from pathlib import Path
++import sys
++import threading
++
++from pynput import keyboard
++
++LAB_ROOT = Path(r"C:\malware-lab")
++DURATION_SECONDS = 60
++LOG_FILE = LAB_ROOT / "outputs" / "keylogger" / "keylog_demo.txt"
++
++
++def confirm_consent() -> bool:
++    print("=" * 62)
++    print("DEMO KEYLOGGER - CHI TRONG VM LAB, CHI DU LIEU GIA")
++    print("Listener ghi phim TOAN HE THONG trong VM, khong chi cua so nay.")
++    print("Khong dang nhap tai khoan hoac go thong tin that khi demo dang chay.")
++    print(f"ESC hoac {DURATION_SECONDS} giay de dung. Log: {LOG_FILE}")
++    print("Khong gui mang, khong an minh, khong tu khoi dong.")
++    return input("Go YES de dong y va bat dau: ").strip() == "YES"
++
++
++def on_press(key):
++    # Kiem tra ESC truoc: dung ngay, khong phu thuoc thao tac ghi log thanh cong.
++    if key == keyboard.Key.esc:
++        return False
++    char = getattr(key, "char", None)
++    if isinstance(char, str):
++        text = char
++    else:
++        # KeyCode co the co char=None; khong truyen None vao f.write().
++        name = getattr(key, "name", None)
++        text = f"[{name if name is not None else str(key)}]"
++    with LOG_FILE.open("a", encoding="utf-8") as handle:
++        handle.write(text)
++    sys.stdout.write(".")
++    sys.stdout.flush()
++
++
++def main() -> int:
++    if not confirm_consent():
++        print("Da huy. Khong tao listener/ghi log cho phien nay.")
++        return 0
++
++    listener = None
++    watchdog = None
++    try:
++        root = LAB_ROOT.resolve()
++        output = LOG_FILE.resolve()
++        if not output.is_relative_to(root):
++            raise ValueError("Log phai nam trong thu muc lab")
++        output.parent.mkdir(parents=True, exist_ok=True)
++        with output.open("a", encoding="utf-8") as handle:
++            handle.write(f"\n--- Phien DEMO: {datetime.datetime.now().isoformat()} ---\n")
++        listener = keyboard.Listener(on_press=on_press)
++        watchdog = threading.Timer(DURATION_SECONDS, listener.stop)
++        watchdog.daemon = True
++        print("[!] DANG GHI DEMO. ESC / Ctrl+C / het thoi gian de dung.")
++        listener.start()
++        watchdog.start()
++        listener.join()  # Loi callback duoc truyen ve day de bao that bai.
++        print(f"\nDa dung listener. Log: {output}")
++        return 0
++    except KeyboardInterrupt:
++        print("\nDa yeu cau dung bang Ctrl+C.")
++        return 130
++    except Exception as error:
++        print(f"\n[LOI] Demo khong hoan tat binh thuong: {error}", file=sys.stderr)
++        return 1
++    finally:
++        if watchdog is not None:
++            watchdog.cancel()
++        if listener is not None:
++            listener.stop()
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+--- original/zip/c2/c2client.py
++++ revised_demo_v1/src/c2/c2client.py
+@@ -1,72 +1,78 @@
+-"""
+-c2_client_demo.py  —  ĐỒ ÁN PHÂN TÍCH MÃ ĐỘC (HỌC TẬP)
+-Mô phỏng AGENT của kênh Command & Control ở dạng AN TOÀN.
+-
+-An toàn / khác mã độc thật:
+-  - Chỉ kết nối LOOPBACK 127.0.0.1 (server demo chạy cùng VM). Không host từ xa, không domain.
+-  - KHÔNG thực thi lệnh tùy ý: chỉ nhận lệnh trong DANH SÁCH TRẮNG cố định,
+-    trả về chuỗi vô hại. KHÔNG os.system / subprocess / eval -> không có RCE.
+-  - Giới hạn số lần beacon (mặc định 10) và có lệnh EXIT để dừng.
+-  - In rõ mọi việc ra console, không ẩn mình, không persistence.
+-Chỉ chạy trong VM lab của nhóm.
+-"""
+-
+-import socket
+-import time
+-import datetime
+-
+-C2_HOST = "127.0.0.1"      # LOOPBACK - server demo cung VM
+-C2_PORT = 4444
+-AGENT_ID = "DEMO-AGENT-01"
+-BEACON_INTERVAL = 3         # giay giua cac lan beacon
+-MAX_BEACONS = 10            # tu dung sau 10 lan
+-
+-
+-def handle_command(cmd):
+-    """DANH SACH TRANG - khong thuc thi gi, chi tra chuoi vo hai."""
+-    cmd = cmd.strip().upper()
+-    if cmd == "PING":
+-        return "PONG"
+-    if cmd == "TIME":
+-        return str(datetime.datetime.now())
+-    if cmd == "HELLO":
+-        return f"agent {AGENT_ID} san sang (DEMO)"
+-    if cmd == "EXIT":
+-        return "EXIT"
+-    return "UNKNOWN_COMMAND (demo chi ho tro: PING/TIME/HELLO/EXIT)"
+-
+-
+-def beacon_once():
+-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+-    s.settimeout(5)
+-    s.connect((C2_HOST, C2_PORT))
+-    s.sendall(f"BEACON {AGENT_ID}\n".encode())
+-    cmd = s.recv(1024).decode(errors="ignore").strip()
+-    print(f"  [C2] nhan lenh: {cmd!r}")
+-    result = handle_command(cmd)
+-    s.sendall((result + "\n").encode())
+-    s.close()
+-    return result
+-
+-
+-def main():
+-    print("=" * 60)
+-    print("  DEMO C2 AGENT - DO AN PHAN TICH MA DOC (HOC TAP)")
+-    print(f"  Chi ket noi {C2_HOST}:{C2_PORT} (loopback), khong RCE.")
+-    print("=" * 60)
+-    for i in range(MAX_BEACONS):
+-        print(f"\n[beacon {i + 1}/{MAX_BEACONS}] -> {C2_HOST}:{C2_PORT}")
+-        try:
+-            result = beacon_once()
+-        except (ConnectionRefusedError, socket.timeout, OSError) as e:
+-            print(f"  khong ket noi duoc server demo: {e}")
+-            result = None
+-        if result == "EXIT":
+-            print("  nhan EXIT -> dung.")
+-            break
+-        time.sleep(BEACON_INTERVAL)
+-    print("\nDa dung agent demo.")
+-
+-
+-if __name__ == "__main__":
+-    main()+"""C2 client demo: loopback, lenh co dinh, gioi han beacon; KHONG remote shell.
++Chi chay trong VM lab. Khoi dong c2server.py truoc client.
++"""
++
++import datetime
++import socket
++import sys
++import time
++
++from lab_protocol import receive_line, send_line
++
++C2_HOST = "127.0.0.1"
++C2_PORT = 4444
++AGENT_ID = "DEMO-AGENT-01"
++BEACON_INTERVAL = 3
++MAX_BEACONS = 10
++CONNECT_TIMEOUT_SECONDS = 5
++IO_TIMEOUT_SECONDS = 10
++
++
++def handle_command(cmd: str) -> str:
++    cmd = cmd.strip().upper()
++    if cmd == "PING":
++        return "PONG"
++    if cmd == "TIME":
++        return datetime.datetime.now().isoformat()
++    if cmd == "HELLO":
++        return f"agent {AGENT_ID} san sang (DEMO)"
++    if cmd == "EXIT":
++        return "EXIT"
++    return "UNKNOWN_COMMAND (demo chi ho tro: PING/TIME/HELLO/EXIT)"
++
++
++def beacon_once() -> str:
++    if C2_HOST != "127.0.0.1":
++        raise ValueError("Demo chi cho phep loopback 127.0.0.1")
++    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
++        sock.settimeout(CONNECT_TIMEOUT_SECONDS)
++        sock.connect((C2_HOST, C2_PORT))
++        sock.settimeout(IO_TIMEOUT_SECONDS)
++        with sock.makefile("rb") as reader:
++            send_line(sock, f"BEACON {AGENT_ID}")
++            command = receive_line(reader)
++            print(f"  [C2] Nhan lenh: {command!r}")
++            result = handle_command(command)
++            send_line(sock, result)
++            print(f"  [C2] Tra ket qua: {result}")
++            return result
++
++
++def main() -> int:
++    print("[DEMO] C2 client - whitelist, loopback, khong thuc thi lenh he thong.")
++    print(f"Dich: {C2_HOST}:{C2_PORT}; toi da {MAX_BEACONS} beacon.")
++    completed = 0
++    try:
++        for index in range(MAX_BEACONS):
++            print(f"\n[beacon {index + 1}/{MAX_BEACONS}]")
++            try:
++                result = beacon_once()
++                completed += 1
++            except (OSError, ValueError, UnicodeError) as error:
++                print(f"  [LOI] Phien khong thanh cong: {error}")
++            else:
++                if result == "EXIT":
++                    print("Nhan EXIT, da dung client.")
++                    return 0
++            if index + 1 < MAX_BEACONS:
++                time.sleep(BEACON_INTERVAL)
++    except KeyboardInterrupt:
++        print("\nDa dung client bang Ctrl+C.")
++        return 130
++    print(f"Het gioi han beacon; so phien thanh cong: {completed}/{MAX_BEACONS}.")
++    # Khong nhan EXIT cua kich ban chuan => khong danh dau demo chuan da hoan tat.
++    return 1
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+--- original/zip/c2/c2server.py
++++ revised_demo_v1/src/c2/c2server.py
+@@ -1,41 +1,80 @@
+-"""
+-c2_server_demo.py — MAY DIEU KHIEN DEMO (chay cung VM lab).
+-Chi lang nghe 127.0.0.1, go lenh tu whitelist gui cho agent demo.
+-KHONG phai mau phan tich - chi la cong cu test.
+-"""
+-
+-import socket
+-
+-HOST = "127.0.0.1"
+-PORT = 4444
+-ALLOWED = {"PING", "TIME", "HELLO", "EXIT"}
+-
+-
+-def main():
+-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+-    srv.bind((HOST, PORT))
+-    srv.listen(1)
+-    print(f"[server demo] nghe tai {HOST}:{PORT} (loopback). Ctrl+C de dung.")
+-    print(f"Lenh hop le: {', '.join(sorted(ALLOWED))}")
+-    try:
+-        while True:
+-            conn, _ = srv.accept()
+-            beacon = conn.recv(1024).decode(errors="ignore").strip()
+-            print(f"\n[+] beacon: {beacon}")
+-            cmd = input("Nhap lenh gui agent: ").strip().upper()
+-            if cmd not in ALLOWED:
+-                print(f"  (chi cho phep {sorted(ALLOWED)}) -> gui PING")
+-                cmd = "PING"
+-            conn.sendall((cmd + "\n").encode())
+-            result = conn.recv(1024).decode(errors="ignore").strip()
+-            print(f"[<-] agent tra ve: {result}")
+-            conn.close()
+-    except KeyboardInterrupt:
+-        print("\n[server demo] dung.")
+-    finally:
+-        srv.close()
+-
+-
+-if __name__ == "__main__":
+-    main()+"""Server C2 demo co kich ban CO DINH, chi loopback, khong nhap lenh tuy y.
++Chay server truoc, sau do chay client trong cua so khac cung VM.
++Tu dung sau PING -> TIME -> HELLO -> EXIT, hoac het gioi han cho/ket noi.
++"""
++
++import socket
++import sys
++
++from lab_protocol import receive_line, send_line
++
++HOST = "127.0.0.1"
++PORT = 4444
++ALLOWED = {"PING", "TIME", "HELLO", "EXIT"}
++COMMAND_SEQUENCE = ("PING", "TIME", "HELLO", "EXIT")
++ACCEPT_TIMEOUT_SECONDS = 60
++IO_TIMEOUT_SECONDS = 10
++MAX_CONNECTIONS = 12
++
++
++def main() -> int:
++    if HOST != "127.0.0.1":
++        print("[LOI] Demo chi cho phep bind loopback.", file=sys.stderr)
++        return 1
++    step = 0
++    try:
++        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
++            # Windows: khong chia se port da bind voi process khac.
++            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
++                server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
++            server.bind((HOST, PORT))
++            server.listen(1)
++            server.settimeout(ACCEPT_TIMEOUT_SECONDS)
++            print(f"[DEMO SERVER] {HOST}:{PORT}; Ctrl+C de dung.")
++            print("Kich ban tu dong: " + " -> ".join(COMMAND_SEQUENCE))
++            for attempt in range(MAX_CONNECTIONS):
++                if step >= len(COMMAND_SEQUENCE):
++                    break
++                print(f"Cho client ({attempt + 1}/{MAX_CONNECTIONS})...")
++                try:
++                    connection, address = server.accept()
++                except socket.timeout:
++                    print("[LOI] Het 60 giay khong co ket noi. Server dung.")
++                    return 1
++                with connection:
++                    connection.settimeout(IO_TIMEOUT_SECONDS)
++                    try:
++                        with connection.makefile("rb") as reader:
++                            beacon = receive_line(reader)
++                            if not beacon.startswith("BEACON ") or not beacon[7:].strip():
++                                raise ValueError("Ban tin khong phai BEACON demo")
++                            command = COMMAND_SEQUENCE[step]
++                            if command not in ALLOWED:
++                                raise ValueError("Kich ban chua lenh ngoai whitelist")
++                            print(f"[+] {address[0]}: {beacon}; gui {command}")
++                            send_line(connection, command)
++                            result = receive_line(reader)
++                            if command == "PING" and result != "PONG":
++                                raise ValueError("PING khong nhan duoc PONG")
++                            if command == "EXIT" and result != "EXIT":
++                                raise ValueError("Client khong xac nhan EXIT")
++                            print(f"[<-] {result}")
++                            step += 1
++                    except (OSError, ValueError, UnicodeError) as error:
++                        # Giu nguyen step khi phien loi; socket duoc dong boi with.
++                        print(f"[LOI] Bo phien nay, cho ket noi tiep: {error}")
++            if step == len(COMMAND_SEQUENCE):
++                print("Da hoan tat 4 buoc demo. Server dung.")
++                return 0
++            print("[LOI] Het gioi han ket noi khi kich ban chua hoan tat.")
++            return 1
++    except KeyboardInterrupt:
++        print("\nDa dung server bang Ctrl+C.")
++        return 130
++    except OSError as error:
++        print(f"[LOI] Khong khoi dong/tiep tuc duoc server: {error}", file=sys.stderr)
++        return 1
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+--- original/zip/powershell/psexec.py
++++ revised_demo_v1/src/powershell/powershell_demo.py
+@@ -1,62 +1,106 @@
+-"""
+-psexec_demo.py  —  ĐỒ ÁN PHÂN TÍCH MÃ ĐỘC (HỌC TẬP)
+-Mô phỏng dạng "PowerShell-based execution" ở mức AN TOÀN.
+-
+-An toàn / khác mã độc thật:
+-  - Chỉ chạy MỘT lệnh PowerShell CỐ ĐỊNH, VÔ HẠI (Write-Output / Get-Date).
+-  - IN RÕ lệnh (kể cả bản giải mã base64) ra console TRƯỚC khi chạy -> minh bạch.
+-  - KHÔNG tải payload từ mạng (không WebClient/IEX/DownloadString).
+-  - KHÔNG ẩn cửa sổ, KHÔNG -ExecutionPolicy Bypass, KHÔNG persistence.
+-  - Có banner xin phép (gõ YES).
+-Mục đích: cho thấy Python dùng subprocess gọi powershell.exe + kỹ thuật -EncodedCommand
+-(để khi dịch ngược nhận ra dấu hiệu), nhưng nội dung thực thi hoàn toàn lành tính.
+-Chỉ chạy trong VM lab của nhóm.
+-"""
+-
+-import base64
+-import subprocess
+-
+-# Script PowerShell CO DINH, VO HAI
+-PS_SCRIPT = 'Write-Output "[DEMO] PowerShell execution - do an PTMD"; Get-Date'
+-
+-
+-def to_encoded_command(script: str) -> str:
+-    # PowerShell -EncodedCommand yeu cau base64 cua UTF-16LE
+-    return base64.b64encode(script.encode("utf-16-le")).decode()
+-
+-
+-def confirm():
+-    print("=" * 60)
+-    print("  DEMO POWERSHELL EXECUTION - DO AN PTMD (HOC TAP)")
+-    print("=" * 60)
+-    print("Se chay 1 lenh PowerShell CO DINH, vo hai:")
+-    print(f"  {PS_SCRIPT}")
+-    print("Khong tai mang, khong an cua so, khong bypass policy.")
+-    print("-" * 60)
+-    return input("Go YES de dong y va chay: ").strip() == "YES"
+-
+-
+-def run_direct():
+-    print("\n[1] Goi truc tiep: powershell -NoProfile -Command ...")
+-    subprocess.run(["powershell", "-NoProfile", "-Command", PS_SCRIPT], check=False)
+-
+-
+-def run_encoded():
+-    enc = to_encoded_command(PS_SCRIPT)
+-    print("\n[2] Goi qua -EncodedCommand (base64 cua UTF-16LE):")
+-    print(f"    base64  = {enc}")
+-    print(f"    giai ma = {PS_SCRIPT}")
+-    subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", enc], check=False)
+-
+-
+-def main():
+-    if not confirm():
+-        print("Da huy.")
+-        return
+-    run_direct()
+-    run_encoded()
+-    print("\nDa chay xong 2 vi du (deu vo hai).")
+-
+-
+-if __name__ == "__main__":
+-    main()+"""PowerShell-based execution demo: mot script CO DINH chay bang 2 cach.
++Chi trong VM Windows lab. Can YES; khong an, khong bypass, khong tai mang.
++Giu stdout/stderr/returncode trong thu muc lab de lam evidence.
++"""
++
++import base64
++import datetime
++import os
++from pathlib import Path
++import subprocess
++import sys
++
++LAB_ROOT = Path(r"C:\malware-lab")
++OUTPUT_DIR = LAB_ROOT / "outputs" / "powershell"
++PS_SCRIPT = (
++    '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); '
++    'Write-Output "[DEMO] PowerShell execution - do an PTMD"; Get-Date'
++)
++PROCESS_TIMEOUT_SECONDS = 15
++
++
++def to_encoded_command(script: str) -> str:
++    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
++
++
++def confirm() -> bool:
++    print("[DEMO] PowerShell: mot script co dinh, thuc thi 2 lan de so sanh.")
++    print(f"Script: {PS_SCRIPT}")
++    print("Khong tai mang, khong an cua so, khong bypass policy.")
++    print(f"Evidence ghi vao: {OUTPUT_DIR}")
++    return input("Go YES de dong y: ").strip() == "YES"
++
++
++def powershell_path() -> Path:
++    # Tranh goi executable trung ten trong current directory/PATH.
++    windows = Path(os.environ.get("SystemRoot", r"C:\Windows"))
++    executable = windows / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
++    if os.name != "nt" or not executable.is_file():
++        raise FileNotFoundError("Can Windows PowerShell trong VM Windows")
++    return executable
++
++
++def run_example(executable: Path, mode: str) -> bool:
++    argument = PS_SCRIPT if mode == "direct" else to_encoded_command(PS_SCRIPT)
++    switch = "-Command" if mode == "direct" else "-EncodedCommand"
++    print(f"\n[{mode}] {executable.name} -NoProfile -NonInteractive {switch}")
++    print(f"Argument: {argument}")
++    print(f"Noi dung script: {PS_SCRIPT}")
++    log_path = OUTPUT_DIR / f"{mode}_result.txt"
++    # File nay duoc ghi de moi lan test; doi ten/sao luu evidence sau moi lan.
++    with log_path.open("w", encoding="utf-8") as log:
++        log.write(f"Time: {datetime.datetime.now().isoformat()}\nMode: {mode}\n")
++        log.write(f"Executable: {executable}\nScript: {PS_SCRIPT}\nArgument: {argument}\n")
++        log.flush()
++        try:
++            # Script co dinh dat OutputEncoding=UTF-8 truoc khi in du lieu.
++            result = subprocess.run(
++                [str(executable), "-NoProfile", "-NonInteractive", switch, argument],
++                capture_output=True,
++                text=True,
++                encoding="utf-8",
++                errors="replace",
++                timeout=PROCESS_TIMEOUT_SECONDS,
++                check=False,
++            )
++        except subprocess.TimeoutExpired:
++            log.write("\nSTATUS: TIMEOUT (process bi dung boi subprocess.run)\n")
++            print(f"[LOI] Timeout; xem {log_path}")
++            return False
++        except OSError as error:
++            log.write(f"\nSTATUS: START_FAILED {error}\n")
++            print(f"[LOI] Khong goi duoc PowerShell: {error}")
++            return False
++        log.write(f"\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\n")
++        log.write(f"\nReturnCode: {result.returncode}\n")
++    if result.stdout:
++        print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
++    if result.stderr:
++        print(result.stderr, file=sys.stderr)
++    print(f"ReturnCode: {result.returncode}; output/log: {log_path}")
++    return result.returncode == 0
++
++
++def main() -> int:
++    if not confirm():
++        print("Da huy. Khong chay PowerShell.")
++        return 0
++    try:
++        if not OUTPUT_DIR.resolve().is_relative_to(LAB_ROOT.resolve()):
++            raise ValueError("Evidence phai nam trong thu muc lab")
++        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
++        executable = powershell_path()
++        direct_ok = run_example(executable, "direct")
++        encoded_ok = run_example(executable, "encoded")
++    except (OSError, ValueError) as error:
++        print(f"[LOI] {error}", file=sys.stderr)
++        return 1
++    if direct_ok and encoded_ok:
++        print("Ca hai lan goi tra ma 0. Can doi chieu noi dung output trong log.")
++        return 0
++    print("[LOI] It nhat mot lan goi khong thanh cong; khong danh dau demo pass.")
++    return 1
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+--- original/zip/all_rules.yar
++++ revised_demo_v1/rules/all_rules.yar
+@@ -1,100 +1,93 @@
+ /*
+- * all_rules.yar  —  Do an Phan tich ma doc (nhom 2 SV)
+- * Bo 5 rule nhan dien 5 dang thuc hoat dong cua ma doc (mau mo phong lanh tinh).
+- * Dung de kiem dinh cheo 5 x 5 tren cac thu muc *.exe_extracted\.
+- *
+- * Quy uoc danh gia (sample-level): mot mau duoc xem la "match loai X"
+- * neu co it nhat 1 file .pyc trong thu muc giai nen cua no khop rule X.
+- *
+- * Rule PyInstaller_Packer_Generic la dau hieu CHUNG (ca 5 mau deu dinh),
+- * chi mang tinh tham khao — KHONG tinh la nhan dien theo loai khi do P/R/F1.
++ * LAB FINGERPRINT RULES, not general malware/functionality detection.
++ * Conditions intentionally retained from the original archive.
++ * Scan extracted application .pyc with a compatible YARA CLI in the VM.
++ * Sample-level: a label matches if at least one relevant application .pyc matches.
++ * Avoid treating bundled dependencies as application behavior evidence.
++ * Names/banners remain intentional limitations; test renamed variants separately.
++ * PyInstaller_Packer_Generic is informational only, excluded from P/R/F1.
++ * No scan result is supplied or claimed for this revised source version.
+  */
+ 
+-/* ---------- 1. DOWNLOADER ---------- */
+ rule Downloader_Simulated
+ {
+     meta:
+-        description = "Nhan dien mau mo phong Downloader (Python/PyInstaller)"
+-        author      = "nhom do an"
+-        type        = "Downloader"
++        description = "Fingerprint of the laboratory Downloader sample"
++        scope = "laboratory_fingerprint_not_general_detection"
++        type = "Downloader"
+     strings:
+-        $lib      = "requests" ascii
+-        $url_ip   = /https?:\/\/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/ ascii
++        $lib = "requests" ascii
++        $url_ip = /https?:\/\/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/ ascii
+         $out_name = "downloaded_file" ascii
+     condition:
+         $lib and ($url_ip or $out_name)
+ }
+ 
+-/* ---------- 2. DROPPER ---------- */
+ rule Dropper_Simulated
+ {
+     meta:
+-        description = "Nhan dien mau mo phong Dropper (Python/PyInstaller)"
+-        author      = "nhom do an"
+-        type        = "Dropper"
++        description = "Fingerprint of the laboratory Dropper sample"
++        scope = "laboratory_fingerprint_not_general_detection"
++        type = "Dropper"
+     strings:
+-        $b64       = "b64decode" ascii
++        $b64 = "b64decode" ascii
+         $startfile = "startfile" ascii
+-        $out_name  = "dropped_payload" ascii
++        $out_name = "dropped_payload" ascii
+     condition:
+         $out_name and ($b64 or $startfile)
+ }
+ 
+-/* ---------- 3. KEYLOGGER ---------- */
+ rule Keylogger_Demo_Pynput
+ {
+     meta:
+-        author      = "Nhom do an PTMD"
+-        description = "Keylogger demo dung pynput (do an PTMD)"
+-        type        = "Keylogger"
++        description = "Fingerprint of the consent-based laboratory Keylogger"
++        scope = "laboratory_fingerprint_not_general_detection"
++        type = "Keylogger"
+     strings:
+         $out = "keylog_demo.txt" ascii
+         $lib = "pynput" ascii
+-        $cb  = "on_press" ascii
++        $cb = "on_press" ascii
+         $cls = "Listener" ascii
+     condition:
+         $out and $lib and ($cb or $cls)
+ }
+ 
+-/* ---------- 4. COMMAND & CONTROL ---------- */
+ rule C2_Demo_Socket
+ {
+     meta:
+-        author      = "Nhom do an PTMD"
+-        description = "Agent C2 demo dung socket loopback (do an PTMD)"
+-        type        = "Command_and_Control"
++        description = "Fingerprint of the loopback C2 laboratory client"
++        scope = "laboratory_fingerprint_not_general_detection"
++        type = "Command_and_Control"
+     strings:
+         $beacon = "BEACON" ascii
+-        $agent  = "DEMO-AGENT-01" ascii
+-        $net    = "AF_INET" ascii
+-        $pong   = "PONG" ascii
++        $agent = "DEMO-AGENT-01" ascii
++        $net = "AF_INET" ascii
++        $pong = "PONG" ascii
+     condition:
+         $net and $beacon and ($agent or $pong)
+ }
+ 
+-/* ---------- 5. POWERSHELL EXECUTION ---------- */
+ rule PowerShell_Exec_Demo
+ {
+     meta:
+-        author      = "Nhom do an PTMD"
+-        description = "Demo PowerShell-based execution qua subprocess (do an PTMD)"
+-        type        = "PowerShell_Execution"
++        description = "Fingerprint of the fixed-script PowerShell laboratory sample"
++        scope = "laboratory_fingerprint_not_general_detection"
++        type = "PowerShell_Execution"
+     strings:
+-        $ps   = "powershell" ascii nocase
+-        $enc  = "-EncodedCommand" ascii
+-        $np   = "-NoProfile" ascii
++        $ps = "powershell" ascii nocase
++        $enc = "-EncodedCommand" ascii
++        $np = "-NoProfile" ascii
+         $mark = "PowerShell execution - do an PTMD" ascii
+     condition:
+         $ps and ($enc or $np) and $mark
+ }
+ 
+-/* ---------- CHUNG: dau hieu dong goi PyInstaller (tham khao) ---------- */
+ rule PyInstaller_Packer_Generic
+ {
+     meta:
+-        description = "Dau hieu chung: dong goi bang PyInstaller (ap dung ca 5 mau)"
+-        author      = "nhom do an"
+-        type        = "Generic_Packer"
++        description = "Informational packer strings; not a functionality label"
++        scope = "informational_only_exclude_from_functionality_metrics"
++        type = "Generic_Packer"
+     strings:
+         $err = "Failed to extract %s: failed to open archive file!"
+         $pyz = "PYZ-00.pyz"
+--- /dev/null
++++ revised_demo_v1/src/c2/lab_protocol.py
+@@ -0,0 +1,24 @@
++"""Giao thuc text demo: 1 dong UTF-8/ban tin, ket thuc bang LF, toi da 1024 bytes.
++Dung chung cho client/server. KHONG phai giao thuc C2 an toan cho moi truong that.
++"""
++
++MAX_LINE_BYTES = 1024
++
++
++def send_line(sock, text: str) -> None:
++    if "\n" in text or "\r" in text:
++        raise ValueError("Ban tin khong duoc chua ky tu xuong dong")
++    data = (text + "\n").encode("utf-8")
++    if len(data) > MAX_LINE_BYTES:
++        raise ValueError("Ban tin qua dai")
++    sock.sendall(data)
++
++
++def receive_line(reader) -> str:
++    # reader la socket.makefile('rb'); readline xu ly TCP bi chia/ghop goi.
++    data = reader.readline(MAX_LINE_BYTES + 1)
++    if not data:
++        raise ConnectionError("Peer da dong ket noi truoc khi gui ban tin")
++    if len(data) > MAX_LINE_BYTES or not data.endswith(b"\n"):
++        raise ValueError("Ban tin qua dai hoac chua co ky tu ket thuc dong")
++    return data[:-1].decode("utf-8", errors="strict")
